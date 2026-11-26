@@ -4,6 +4,8 @@ public record Product(int Id, string Name, string Category, decimal Price, int S
 
 public record ProductInput(string Name, string Category, decimal Price, int Stock);
 
+public record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, int TotalItems, int TotalPages);
+
 public record OrderLine(int ProductId, string ProductName, int Quantity, decimal UnitPrice)
 {
     public decimal LineTotal => UnitPrice * Quantity;

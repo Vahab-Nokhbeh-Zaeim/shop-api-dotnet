@@ -20,10 +20,13 @@ public class ApiTests(WebApplicationFactory<Program> factory) : IClassFixture<We
     [Fact]
     public async Task Lists_seeded_products()
     {
-        var products = await _client.GetFromJsonAsync<List<Product>>("/api/products");
+        var result = await _client.GetFromJsonAsync<PagedResult<Product>>("/api/products");
 
-        Assert.NotNull(products);
-        Assert.True(products.Count >= 3);
+        Assert.NotNull(result);
+        Assert.True(result.Items.Count >= 3);
+        Assert.Equal(1, result.Page);
+        Assert.Equal(20, result.PageSize);
+        Assert.True(result.TotalItems >= 3);
     }
 
     [Fact]

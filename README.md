@@ -7,10 +7,12 @@ A REST API for a small online store, built with **ASP.NET Core Minimal APIs on .
 ## Features
 
 - Product CRUD with filtering by category and search by name
+- Product list pagination with `page` and `pageSize` (up to 100 per page)
 - Orders with **all-or-nothing stock checks**: either every item is reserved or nothing changes
 - Duplicate order lines are merged before checking stock
 - Input validation with `ValidationProblem` responses and RFC 7807 problem details
-- Thread-safe in-memory store, easy to swap for a database
+- SQLite persistence through Entity Framework Core for products, orders and order lines
+- Initial sample products are inserted only when the database has no products
 - OpenAPI document generated at `/openapi/v1.json`
 - 12 unit and integration tests (xUnit + `WebApplicationFactory`)
 
@@ -19,7 +21,7 @@ A REST API for a small online store, built with **ASP.NET Core Minimal APIs on .
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Health check |
-| `GET` | `/api/products?category=&search=` | List products |
+| `GET` | `/api/products?category=&search=&page=1&pageSize=20` | Filtered, paginated products and page metadata |
 | `GET` | `/api/products/{id}` | Get a product |
 | `POST` | `/api/products` | Create a product |
 | `PUT` | `/api/products/{id}` | Update a product |
@@ -37,7 +39,7 @@ curl -X POST http://localhost:5000/api/orders \
 
 ```json
 {
-  "id": 1001,
+  "id": 1,
   "customerName": "Sara",
   "lines": [{ "productId": 1, "productName": "Wireless Mouse", "quantity": 2, "unitPrice": 850000, "lineTotal": 1700000 }],
   "total": 1700000
@@ -54,6 +56,28 @@ cd shop-api-dotnet
 dotnet run --project src/ShopApi
 ```
 
+On first start, EF Core creates `src/ShopApi/shop.db` and inserts sample products if the product table is empty. The SQLite file is local and git-ignored, so product, stock and order changes survive application restarts on the same machine. To use another database file, edit `ConnectionStrings:Shop` in `src/ShopApi/appsettings.json`.
+
+### Product pagination
+
+`GET /api/products` defaults to page 1 with 20 products. Use `page` and `pageSize` to select another slice; `pageSize` must be between 1 and 100. The response includes the selected items and the total number of matching products:
+
+```bash
+curl "http://localhost:5000/api/products?category=Accessories&page=1&pageSize=10"
+```
+
+```json
+{
+  "items": [
+    { "id": 1, "name": "Wireless Mouse", "category": "Accessories", "price": 850000, "stock": 12 }
+  ],
+  "page": 1,
+  "pageSize": 10,
+  "totalItems": 2,
+  "totalPages": 1
+}
+```
+
 ## Running Tests
 
 ```bash
@@ -64,8 +88,9 @@ dotnet test
 
 ```
 src/ShopApi/
+  Data/         ShopDbContext and SQLite entity records
   Models/       Records for products, orders and request bodies
-  Services/     ShopStore: in-memory data and order logic
+  Services/     ShopStore: EF Core queries and order logic
   Endpoints/    Minimal API route groups and validation
   Program.cs    App setup, OpenAPI and seed data
 tests/ShopApi.Tests/

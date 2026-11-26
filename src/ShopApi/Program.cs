@@ -1,19 +1,39 @@
 using ShopApi.Endpoints;
 using ShopApi.Models;
 using ShopApi.Services;
+using ShopApi.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
-builder.Services.AddSingleton(new ShopStore(
-[
-    new ProductInput("Wireless Mouse", "Accessories", 850_000m, 12),
-    new ProductInput("Mechanical Keyboard", "Accessories", 3_200_000m, 5),
-    new ProductInput("27-inch Monitor", "Displays", 14_500_000m, 3),
-]));
+var connectionString = new SqliteConnectionStringBuilder(
+    builder.Configuration.GetConnectionString("Shop") ?? "Data Source=shop.db");
+if (connectionString.DataSource is not ("" or ":memory:") && !Path.IsPathRooted(connectionString.DataSource))
+{
+    connectionString.DataSource = Path.GetFullPath(connectionString.DataSource, builder.Environment.ContentRootPath);
+}
+builder.Services.AddDbContext<ShopDbContext>(options => options.UseSqlite(connectionString.ToString()));
+builder.Services.AddScoped<ShopStore>();
 
 var app = builder.Build();
+
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    var database = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+    var databaseCreated = await database.Database.EnsureCreatedAsync();
+
+    if (databaseCreated)
+    {
+        database.Products.AddRange(
+            new ProductRecord { Name = "Wireless Mouse", Category = "Accessories", Price = 850_000m, Stock = 12 },
+            new ProductRecord { Name = "Mechanical Keyboard", Category = "Accessories", Price = 3_200_000m, Stock = 5 },
+            new ProductRecord { Name = "27-inch Monitor", Category = "Displays", Price = 14_500_000m, Stock = 3 });
+        await database.SaveChangesAsync();
+    }
+}
 
 app.UseExceptionHandler();
 app.MapOpenApi();

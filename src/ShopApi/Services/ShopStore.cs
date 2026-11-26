@@ -1,124 +1,166 @@
+using Microsoft.EntityFrameworkCore;
+using ShopApi.Data;
 using ShopApi.Models;
 
 namespace ShopApi.Services;
 
 public class OrderException(string message) : Exception(message);
 
-/// <summary>Thread-safe in-memory store for products and orders.</summary>
-public class ShopStore
+/// <summary>Persists products and orders with SQLite through Entity Framework Core.</summary>
+public sealed class ShopStore(ShopDbContext database)
 {
-    private readonly Lock _lock = new();
-    private readonly Dictionary<int, Product> _products = new();
-    private readonly List<Order> _orders = new();
-    private int _nextProductId = 1;
-    private int _nextOrderId = 1001;
-
-    public ShopStore(IEnumerable<ProductInput>? seed = null)
+    public async Task<PagedResult<Product>> GetProductsAsync(
+        string? category,
+        string? search,
+        int page,
+        int pageSize)
     {
-        foreach (var input in seed ?? [])
+        IQueryable<ProductRecord> query = database.Products.AsNoTracking();
+
+        if (!string.IsNullOrWhiteSpace(category))
         {
-            Add(input);
+            var normalizedCategory = category.Trim().ToLower();
+            query = query.Where(product => product.Category.ToLower() == normalizedCategory);
         }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var normalizedSearch = search.Trim().ToLower();
+            query = query.Where(product => product.Name.ToLower().Contains(normalizedSearch));
+        }
+
+        var totalItems = await query.CountAsync();
+        var offset = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
+        var records = await query
+            .OrderBy(product => product.Id)
+            .Skip(offset)
+            .Take(pageSize)
+            .ToListAsync();
+        var products = records.Select(ToProduct).ToList();
+        var totalPages = (int)Math.Ceiling((double)totalItems / pageSize);
+
+        return new PagedResult<Product>(products, page, pageSize, totalItems, totalPages);
     }
 
-    public IReadOnlyList<Product> GetProducts(string? category = null, string? search = null)
+    public async Task<Product?> GetProductAsync(int id)
     {
-        lock (_lock)
+        var record = await database.Products.AsNoTracking().FirstOrDefaultAsync(product => product.Id == id);
+        return record is null ? null : ToProduct(record);
+    }
+
+    public async Task<Product> AddAsync(ProductInput input)
+    {
+        var record = new ProductRecord
         {
-            IEnumerable<Product> query = _products.Values;
-            if (!string.IsNullOrWhiteSpace(category))
+            Name = input.Name.Trim(),
+            Category = input.Category.Trim(),
+            Price = input.Price,
+            Stock = input.Stock,
+        };
+
+        database.Products.Add(record);
+        await database.SaveChangesAsync();
+        return ToProduct(record);
+    }
+
+    public async Task<Product?> UpdateAsync(int id, ProductInput input)
+    {
+        var record = await database.Products.FirstOrDefaultAsync(product => product.Id == id);
+        if (record is null)
+        {
+            return null;
+        }
+
+        record.Name = input.Name.Trim();
+        record.Category = input.Category.Trim();
+        record.Price = input.Price;
+        record.Stock = input.Stock;
+        await database.SaveChangesAsync();
+        return ToProduct(record);
+    }
+
+    public async Task<bool> DeleteAsync(int id)
+    {
+        var record = await database.Products.FirstOrDefaultAsync(product => product.Id == id);
+        if (record is null)
+        {
+            return false;
+        }
+
+        database.Products.Remove(record);
+        await database.SaveChangesAsync();
+        return true;
+    }
+
+    /// <summary>Creates an order and reduces stock atomically.</summary>
+    public async Task<Order> PlaceOrderAsync(OrderInput input)
+    {
+        await using var transaction = await database.Database.BeginTransactionAsync();
+
+        var requested = input.Items
+            .GroupBy(item => item.ProductId)
+            .Select(group => (ProductId: group.Key, Quantity: group.Sum(item => item.Quantity)))
+            .ToList();
+        var productIds = requested.Select(item => item.ProductId).ToList();
+        var products = await database.Products
+            .Where(product => productIds.Contains(product.Id))
+            .ToDictionaryAsync(product => product.Id);
+
+        foreach (var (productId, quantity) in requested)
+        {
+            if (!products.TryGetValue(productId, out var product))
             {
-                query = query.Where(p => p.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
+                throw new OrderException($"Product {productId} does not exist.");
             }
-            if (!string.IsNullOrWhiteSpace(search))
+            if (quantity > product.Stock)
             {
-                query = query.Where(p => p.Name.Contains(search, StringComparison.OrdinalIgnoreCase));
+                throw new OrderException($"Only {product.Stock} of '{product.Name}' left in stock.");
             }
-            return query.OrderBy(p => p.Id).ToList();
         }
-    }
 
-    public Product? GetProduct(int id)
-    {
-        lock (_lock)
+        var order = new OrderRecord
         {
-            return _products.GetValueOrDefault(id);
-        }
-    }
-
-    public Product Add(ProductInput input)
-    {
-        lock (_lock)
-        {
-            var product = new Product(_nextProductId++, input.Name.Trim(), input.Category.Trim(), input.Price, input.Stock);
-            _products[product.Id] = product;
-            return product;
-        }
-    }
-
-    public Product? Update(int id, ProductInput input)
-    {
-        lock (_lock)
-        {
-            if (!_products.ContainsKey(id))
+            CustomerName = input.CustomerName.Trim(),
+            CreatedAt = DateTimeOffset.UtcNow,
+            Lines = requested.Select(item =>
             {
-                return null;
-            }
-            var product = new Product(id, input.Name.Trim(), input.Category.Trim(), input.Price, input.Stock);
-            _products[id] = product;
-            return product;
-        }
-    }
-
-    public bool Delete(int id)
-    {
-        lock (_lock)
-        {
-            return _products.Remove(id);
-        }
-    }
-
-    /// <summary>Creates an order and reduces stock. Either all items succeed or nothing changes.</summary>
-    public Order PlaceOrder(OrderInput input)
-    {
-        lock (_lock)
-        {
-            var requested = input.Items
-                .GroupBy(item => item.ProductId)
-                .Select(group => (ProductId: group.Key, Quantity: group.Sum(item => item.Quantity)))
-                .ToList();
-
-            foreach (var (productId, quantity) in requested)
-            {
-                if (!_products.TryGetValue(productId, out var product))
+                var product = products[item.ProductId];
+                product.Stock -= item.Quantity;
+                return new OrderLineRecord
                 {
-                    throw new OrderException($"Product {productId} does not exist.");
-                }
-                if (quantity > product.Stock)
-                {
-                    throw new OrderException($"Only {product.Stock} of '{product.Name}' left in stock.");
-                }
-            }
+                    ProductId = product.Id,
+                    ProductName = product.Name,
+                    Quantity = item.Quantity,
+                    UnitPrice = product.Price,
+                };
+            }).ToList(),
+        };
 
-            var lines = new List<OrderLine>();
-            foreach (var (productId, quantity) in requested)
-            {
-                var product = _products[productId];
-                _products[productId] = product with { Stock = product.Stock - quantity };
-                lines.Add(new OrderLine(product.Id, product.Name, quantity, product.Price));
-            }
-
-            var order = new Order(_nextOrderId++, input.CustomerName.Trim(), lines, DateTimeOffset.UtcNow);
-            _orders.Add(order);
-            return order;
-        }
+        database.Orders.Add(order);
+        await database.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return ToOrder(order);
     }
 
-    public Order? GetOrder(int id)
+    public async Task<Order?> GetOrderAsync(int id)
     {
-        lock (_lock)
-        {
-            return _orders.FirstOrDefault(order => order.Id == id);
-        }
+        var record = await database.Orders
+            .AsNoTracking()
+            .Include(order => order.Lines)
+            .FirstOrDefaultAsync(order => order.Id == id);
+        return record is null ? null : ToOrder(record);
     }
+
+    private static Product ToProduct(ProductRecord record) =>
+        new(record.Id, record.Name, record.Category, record.Price, record.Stock);
+
+    private static Order ToOrder(OrderRecord record) => new(
+        record.Id,
+        record.CustomerName,
+        record.Lines.Select(line => new OrderLine(
+            line.ProductId,
+            line.ProductName,
+            line.Quantity,
+            line.UnitPrice)).ToList(),
+        record.CreatedAt);
 }

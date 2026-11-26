@@ -1,3 +1,6 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using ShopApi.Data;
 using ShopApi.Models;
 using ShopApi.Services;
 
@@ -5,59 +8,92 @@ namespace ShopApi.Tests;
 
 public class ShopStoreTests
 {
-    private static ShopStore CreateStore() => new(
-    [
-        new ProductInput("Mouse", "Accessories", 100m, 5),
-        new ProductInput("Monitor", "Displays", 1000m, 1),
-    ]);
-
-    [Fact]
-    public void Filters_products_by_category_and_search()
+    private sealed class StoreFixture(
+        SqliteConnection connection,
+        ShopDbContext database,
+        ShopStore store) : IAsyncDisposable
     {
-        var store = CreateStore();
+        public ShopStore Store { get; } = store;
 
-        Assert.Single(store.GetProducts(category: "displays"));
-        Assert.Single(store.GetProducts(search: "mou"));
-        Assert.Equal(2, store.GetProducts().Count);
+        public async ValueTask DisposeAsync()
+        {
+            await database.DisposeAsync();
+            await connection.DisposeAsync();
+        }
+    }
+
+    private static async Task<StoreFixture> CreateStoreAsync()
+    {
+        var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<ShopDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        var database = new ShopDbContext(options);
+        await database.Database.EnsureCreatedAsync();
+        database.Products.AddRange(
+            new ProductRecord { Name = "Mouse", Category = "Accessories", Price = 100m, Stock = 5 },
+            new ProductRecord { Name = "Monitor", Category = "Displays", Price = 1000m, Stock = 1 });
+        await database.SaveChangesAsync();
+
+        return new StoreFixture(connection, database, new ShopStore(database));
     }
 
     [Fact]
-    public void Placing_an_order_reduces_stock_and_calculates_total()
+    public async Task Filters_products_by_category_and_search()
     {
-        var store = CreateStore();
+        await using var fixture = await CreateStoreAsync();
 
-        var order = store.PlaceOrder(new OrderInput("Sara", [new(1, 2), new(2, 1)]));
+        var displays = await fixture.Store.GetProductsAsync("displays", null, 1, 20);
+        var mouse = await fixture.Store.GetProductsAsync(null, "mou", 1, 20);
+        var all = await fixture.Store.GetProductsAsync(null, null, 1, 20);
+
+        Assert.Single(displays.Items);
+        Assert.Single(mouse.Items);
+        Assert.Equal(2, all.TotalItems);
+    }
+
+    [Fact]
+    public async Task Placing_an_order_reduces_stock_and_calculates_total()
+    {
+        await using var fixture = await CreateStoreAsync();
+
+        var order = await fixture.Store.PlaceOrderAsync(new OrderInput("Sara", [new(1, 2), new(2, 1)]));
 
         Assert.Equal(1200m, order.Total);
-        Assert.Equal(3, store.GetProduct(1)!.Stock);
-        Assert.Equal(0, store.GetProduct(2)!.Stock);
+        Assert.Equal(3, (await fixture.Store.GetProductAsync(1))!.Stock);
+        Assert.Equal(0, (await fixture.Store.GetProductAsync(2))!.Stock);
     }
 
     [Fact]
-    public void Duplicate_items_are_merged_before_checking_stock()
+    public async Task Duplicate_items_are_merged_before_checking_stock()
     {
-        var store = CreateStore();
+        await using var fixture = await CreateStoreAsync();
 
-        Assert.Throws<OrderException>(() => store.PlaceOrder(new OrderInput("Ali", [new(2, 1), new(2, 1)])));
+        await Assert.ThrowsAsync<OrderException>(() =>
+            fixture.Store.PlaceOrderAsync(new OrderInput("Ali", [new(2, 1), new(2, 1)])));
     }
 
     [Fact]
-    public void Failed_order_does_not_change_any_stock()
+    public async Task Failed_order_does_not_change_any_stock()
     {
-        var store = CreateStore();
+        await using var fixture = await CreateStoreAsync();
 
-        Assert.Throws<OrderException>(() => store.PlaceOrder(new OrderInput("Ali", [new(1, 2), new(2, 5)])));
+        await Assert.ThrowsAsync<OrderException>(() =>
+            fixture.Store.PlaceOrderAsync(new OrderInput("Ali", [new(1, 2), new(2, 5)])));
 
-        Assert.Equal(5, store.GetProduct(1)!.Stock);
-        Assert.Equal(1, store.GetProduct(2)!.Stock);
+        Assert.Equal(5, (await fixture.Store.GetProductAsync(1))!.Stock);
+        Assert.Equal(1, (await fixture.Store.GetProductAsync(2))!.Stock);
     }
 
     [Fact]
-    public void Unknown_product_is_rejected()
+    public async Task Unknown_product_is_rejected()
     {
-        var store = CreateStore();
+        await using var fixture = await CreateStoreAsync();
 
-        var error = Assert.Throws<OrderException>(() => store.PlaceOrder(new OrderInput("Ali", [new(99, 1)])));
+        var error = await Assert.ThrowsAsync<OrderException>(() =>
+            fixture.Store.PlaceOrderAsync(new OrderInput("Ali", [new(99, 1)])));
         Assert.Contains("does not exist", error.Message);
     }
 }
