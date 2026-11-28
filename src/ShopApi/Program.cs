@@ -1,5 +1,4 @@
 using ShopApi.Endpoints;
-using ShopApi.Models;
 using ShopApi.Services;
 using ShopApi.Data;
 using Microsoft.EntityFrameworkCore;
@@ -23,16 +22,7 @@ var app = builder.Build();
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var database = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
-    var databaseCreated = await database.Database.EnsureCreatedAsync();
-
-    if (databaseCreated)
-    {
-        database.Products.AddRange(
-            new ProductRecord { Name = "Wireless Mouse", Category = "Accessories", Price = 850_000m, Stock = 12 },
-            new ProductRecord { Name = "Mechanical Keyboard", Category = "Accessories", Price = 3_200_000m, Stock = 5 },
-            new ProductRecord { Name = "27-inch Monitor", Category = "Displays", Price = 14_500_000m, Stock = 3 });
-        await database.SaveChangesAsync();
-    }
+    await ShopDatabaseMigrator.MigrateAsync(database);
 }
 
 app.UseExceptionHandler();

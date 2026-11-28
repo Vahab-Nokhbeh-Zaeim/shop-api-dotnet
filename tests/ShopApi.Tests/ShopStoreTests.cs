@@ -32,9 +32,11 @@ public class ShopStoreTests
             .Options;
         var database = new ShopDbContext(options);
         await database.Database.EnsureCreatedAsync();
+        database.Products.RemoveRange(database.Products);
+        await database.SaveChangesAsync();
         database.Products.AddRange(
-            new ProductRecord { Name = "Mouse", Category = "Accessories", Price = 100m, Stock = 5 },
-            new ProductRecord { Name = "Monitor", Category = "Displays", Price = 1000m, Stock = 1 });
+            new ProductRecord { Id = 1, Name = "Mouse", Category = "Accessories", Price = 100m, Stock = 5 },
+            new ProductRecord { Id = 2, Name = "Monitor", Category = "Displays", Price = 1000m, Stock = 1 });
         await database.SaveChangesAsync();
 
         return new StoreFixture(connection, database, new ShopStore(database));
@@ -95,5 +97,31 @@ public class ShopStoreTests
         var error = await Assert.ThrowsAsync<OrderException>(() =>
             fixture.Store.PlaceOrderAsync(new OrderInput("Ali", [new(99, 1)])));
         Assert.Contains("does not exist", error.Message);
+    }
+
+    [Fact]
+    public async Task Migration_adopts_existing_database_and_preserves_data()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<ShopDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var database = new ShopDbContext(options);
+        await database.Database.EnsureCreatedAsync();
+        database.Products.Add(new ProductRecord
+        {
+            Id = 42,
+            Name = "Saved Product",
+            Category = "Legacy",
+            Price = 123m,
+            Stock = 7,
+        });
+        await database.SaveChangesAsync();
+
+        await ShopDatabaseMigrator.MigrateAsync(database);
+
+        Assert.Equal("Saved Product", (await database.Products.FindAsync(42))?.Name);
+        Assert.Single(await database.Database.GetAppliedMigrationsAsync());
     }
 }

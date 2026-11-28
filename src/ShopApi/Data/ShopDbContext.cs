@@ -47,6 +47,10 @@ public sealed class ShopDbContext(DbContextOptions<ShopDbContext> options) : DbC
             entity.Property(product => product.Price).IsRequired();
             entity.Property(product => product.Stock).IsRequired();
             entity.HasIndex(product => product.Category);
+            entity.HasData(
+                new ProductRecord { Id = 1, Name = "Wireless Mouse", Category = "Accessories", Price = 850_000m, Stock = 12 },
+                new ProductRecord { Id = 2, Name = "Mechanical Keyboard", Category = "Accessories", Price = 3_200_000m, Stock = 5 },
+                new ProductRecord { Id = 3, Name = "27-inch Monitor", Category = "Displays", Price = 14_500_000m, Stock = 3 });
         });
 
         modelBuilder.Entity<OrderRecord>(entity =>

@@ -5,7 +5,7 @@ using ShopApi.Models;
 
 namespace ShopApi.Tests;
 
-public class ApiTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+public class ApiTests(ShopApiFactory factory) : IClassFixture<ShopApiFactory>
 {
     private readonly HttpClient _client = factory.CreateClient();
 
@@ -27,6 +27,29 @@ public class ApiTests(WebApplicationFactory<Program> factory) : IClassFixture<We
         Assert.Equal(1, result.Page);
         Assert.Equal(20, result.PageSize);
         Assert.True(result.TotalItems >= 3);
+    }
+
+    [Fact]
+    public async Task Product_list_uses_page_and_page_size()
+    {
+        var firstPage = await _client.GetFromJsonAsync<PagedResult<Product>>("/api/products?page=1&pageSize=2");
+        var secondPage = await _client.GetFromJsonAsync<PagedResult<Product>>("/api/products?page=2&pageSize=2");
+
+        Assert.NotNull(firstPage);
+        Assert.NotNull(secondPage);
+        Assert.Equal(1, firstPage.Page);
+        Assert.Equal(2, firstPage.PageSize);
+        Assert.Equal(firstPage.TotalItems, secondPage.TotalItems);
+        Assert.Equal((int)Math.Ceiling(firstPage.TotalItems / 2d), firstPage.TotalPages);
+        Assert.NotEqual(firstPage.Items.Last().Id, secondPage.Items.First().Id);
+    }
+
+    [Fact]
+    public async Task Product_list_rejects_invalid_paging_values()
+    {
+        var response = await _client.GetAsync("/api/products?page=0&pageSize=101");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]
@@ -72,5 +95,8 @@ public class ApiTests(WebApplicationFactory<Program> factory) : IClassFixture<We
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var order = await response.Content.ReadFromJsonAsync<Order>();
         Assert.Equal(850_000m, order!.Total);
+
+        var fetched = await _client.GetFromJsonAsync<Order>($"/api/orders/{order.Id}");
+        Assert.Equal(order.Total, fetched!.Total);
     }
 }

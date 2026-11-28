@@ -12,9 +12,11 @@ A REST API for a small online store, built with **ASP.NET Core Minimal APIs on .
 - Duplicate order lines are merged before checking stock
 - Input validation with `ValidationProblem` responses and RFC 7807 problem details
 - SQLite persistence through Entity Framework Core for products, orders and order lines
-- Initial sample products are inserted only when the database has no products
+- EF Core migrations create and evolve the SQLite schema
+- Existing databases created by the earlier EF Core startup flow are adopted without dropping product or order data
+- Initial sample products are inserted by the first migration
 - OpenAPI document generated at `/openapi/v1.json`
-- 12 unit and integration tests (xUnit + `WebApplicationFactory`)
+- 15 unit and integration tests (xUnit + `WebApplicationFactory`)
 
 ## Endpoints
 
@@ -56,7 +58,14 @@ cd shop-api-dotnet
 dotnet run --project src/ShopApi
 ```
 
-On first start, EF Core creates `src/ShopApi/shop.db` and inserts sample products if the product table is empty. The SQLite file is local and git-ignored, so product, stock and order changes survive application restarts on the same machine. To use another database file, edit `ConnectionStrings:Shop` in `src/ShopApi/appsettings.json`.
+On first start, EF Core applies the checked-in migrations to create `src/ShopApi/shop.db` and insert sample products. Databases created by the earlier `EnsureCreated` startup flow are adopted without deleting their existing products, stock, or orders. The SQLite file is local and git-ignored, so data survives application restarts on the same machine. To use another database file, edit `ConnectionStrings:Shop` in `src/ShopApi/appsettings.json`.
+
+To restore the pinned Entity Framework CLI and create a later migration:
+
+```bash
+dotnet tool restore
+dotnet tool run dotnet-ef migrations add MigrationName --project src/ShopApi --startup-project src/ShopApi --output-dir Data/Migrations
+```
 
 ### Product pagination
 
@@ -83,6 +92,8 @@ curl "http://localhost:5000/api/products?category=Accessories&page=1&pageSize=10
 ```bash
 dotnet test
 ```
+
+The test suite includes integration coverage for the paginated API and for adopting an existing SQLite database while preserving its data.
 
 ## Project Structure
 
